@@ -6,11 +6,17 @@ import { analisarCsv, type LinhaImportada } from "./csv";
 import { normalizarEmail, normalizarTelefone, pedidoDeOptOut, tituloProprio } from "./hygiene";
 import { somarHoras } from "./format";
 import { criarEstadoInicial, FALAS_SIMULADAS, SCHEMA_VERSION } from "./seed";
+import { combinaAutomacao, MAX_PROFUNDIDADE, negociosCorrespondentes } from "./automacoes";
+import { motivoGate, pendenciasGate } from "./funis";
 import type {
   Acao,
+  AcaoAutomacao,
   Atividade,
+  Automacao,
+  CanalConversa,
   Estado,
   Evento,
+  ExigenciaGate,
   ID,
   ItemLixeira,
   Negocio,
@@ -349,6 +355,7 @@ export function criarNegocio(entrada: EntradaNegocio): Resultado {
       regra.execucoes += 1;
       evento(r, "regra_executada", "negocio", id, `Regra aplicada: ${regra.nome}`);
     }
+    dispararAutomacoes(r, "negocio_criado", id, agora(), 1, { aplicadas: 0, falhas: 0 });
   });
   return { ok: true, id };
 }
@@ -374,12 +381,31 @@ export function moverNegocio(id: ID, etapaId: ID): Resultado {
   const etapa = estado.etapas.find((e) => e.id === etapaId);
   if (!etapa) return { ok: false, erro: "Etapa inválida." };
   if (negocio.etapaId === etapaId) return { ok: true, id };
+
+  const etapaAtual = estado.etapas.find((e) => e.id === negocio.etapaId);
+  if (etapaAtual && etapaAtual.funilId !== etapa.funilId) {
+    return { ok: false, erro: "Movimento entre funis não é permitido neste fluxo." };
+  }
+  const pendencias = pendenciasGate(estado, negocio, etapa);
+  if (pendencias.length > 0) {
+    const motivo = motivoGate(etapa, pendencias);
+    mutar(
+      "Gate bloqueado",
+      (r) => {
+        evento(r, "gate_bloqueado", "negocio", id, motivo);
+      },
+      false,
+    );
+    return { ok: false, erro: motivo };
+  }
+
   mutar("Mover negócio", (r) => {
     const alvo = r.negocios.find((n) => n.id === id);
     if (!alvo) return;
     alvo.etapaId = etapaId;
     alvo.atualizadoEm = agora();
     evento(r, "etapa_movida", "negocio", id, `Etapa alterada para ${etapa.nome}`);
+    dispararAutomacoes(r, "etapa_movida", id, agora(), 1, { aplicadas: 0, falhas: 0 });
   });
   return { ok: true, id };
 }
@@ -536,7 +562,11 @@ export function enviarMensagem(
       alvo.naoLidas = 0;
       if (alvo.janela === "fechada") alvo.janela = "servico";
     }
-    if (!opcoes?.celular) r.preferencias.mensagensUsadas += 1;
+    if (!opcoes?.celular) {
+      r.preferencias.mensagensUsadas += 1;
+      const numero = r.numeros.find((n) => n.id === alvo?.canalId);
+      if (numero) numero.mensagensUsadas += 1;
+    }
     evento(
       r,
       "mensagem_enviada",
@@ -822,6 +852,472 @@ export function executarRegra(id: ID): Resultado {
 }
 
 // ---------------------------------------------------------------------------
+// Canais, expediente e SLA (F13)
+// ---------------------------------------------------------------------------
+
+export function criarNumeroCanal(entrada: {
+  rotulo: string;
+  canal: CanalConversa;
+  identidade: string;
+  franquiaMensal: number;
+}): Resultado {
+  if (!permitido("editar")) return { ok: false, erro: ERRO_PERMISSAO };
+  const rotulo = entrada.rotulo.trim();
+  const identidade = entrada.identidade.trim();
+  if (rotulo.length < 2) return { ok: false, erro: "Dê um nome ao canal." };
+  if (identidade.length < 3) return { ok: false, erro: "Informe a identidade do canal." };
+  if (
+    estado.numeros.some(
+      (n) => n.identidade.toLowerCase() === identidade.toLowerCase() && n.canal === entrada.canal,
+    )
+  ) {
+    return { ok: false, erro: "Este canal já está conectado." };
+  }
+  const id = novoId("nc");
+  mutar("Criar canal", (r) => {
+    r.numeros.push({
+      id,
+      rotulo,
+      canal: entrada.canal,
+      identidade,
+      franquiaMensal: Math.max(0, Math.round(entrada.franquiaMensal)),
+      mensagensUsadas: 0,
+      ativo: true,
+    });
+    evento(r, "canal_alterado", "sistema", id, `Canal conectado: ${rotulo}`);
+  });
+  return { ok: true, id };
+}
+
+export function alternarNumeroCanal(id: ID): Resultado {
+  if (!permitido("editar")) return { ok: false, erro: ERRO_PERMISSAO };
+  mutar("Alternar canal", (r) => {
+    const alvo = r.numeros.find((n) => n.id === id);
+    if (!alvo) return;
+    alvo.ativo = !alvo.ativo;
+    evento(
+      r,
+      "canal_alterado",
+      "sistema",
+      id,
+      `Canal ${alvo.rotulo} ${alvo.ativo ? "reativado" : "pausado"}`,
+    );
+  });
+  return { ok: true, id };
+}
+
+export function atualizarOperacao(patch: {
+  slaPrimeiraRespostaMin?: number;
+  slaProximaRespostaMin?: number;
+}): Resultado {
+  if (!permitido("editar")) return { ok: false, erro: ERRO_PERMISSAO };
+  const primeira = patch.slaPrimeiraRespostaMin;
+  const proxima = patch.slaProximaRespostaMin;
+  if (primeira !== undefined && (primeira < 1 || primeira > 1440)) {
+    return { ok: false, erro: "SLA de primeira resposta deve ficar entre 1 e 1440 minutos." };
+  }
+  if (proxima !== undefined && (proxima < 1 || proxima > 10080)) {
+    return { ok: false, erro: "SLA de próxima resposta deve ficar entre 1 e 10080 minutos." };
+  }
+  mutar("Ajustar SLA", (r) => {
+    if (primeira !== undefined) r.operacao.slaPrimeiraRespostaMin = Math.round(primeira);
+    if (proxima !== undefined) r.operacao.slaProximaRespostaMin = Math.round(proxima);
+    evento(
+      r,
+      "sla_configurado",
+      "sistema",
+      "operacao",
+      `SLA: ${r.operacao.slaPrimeiraRespostaMin} min (1ª) · ${r.operacao.slaProximaRespostaMin} min (próxima)`,
+    );
+  });
+  return { ok: true, id: "operacao" };
+}
+
+export function alternarTurno(dia: number): Resultado {
+  if (!permitido("editar")) return { ok: false, erro: ERRO_PERMISSAO };
+  mutar("Alternar expediente", (r) => {
+    const existentes = r.operacao.turnos.filter((t) => t.dia === dia);
+    if (existentes.length > 0) {
+      r.operacao.turnos = r.operacao.turnos.filter((t) => t.dia !== dia);
+      evento(r, "sla_configurado", "sistema", "operacao", `Expediente de ${dia} desligado`);
+      return;
+    }
+    r.operacao.turnos.push({ id: novoId("tu"), dia, inicio: "09:00", fim: "18:00" });
+    evento(r, "sla_configurado", "sistema", "operacao", `Expediente de ${dia} ligado`);
+  });
+  return { ok: true, id: `dia-${dia}` };
+}
+
+export function adicionarFeriado(data: string, nome: string): Resultado {
+  if (!permitido("editar")) return { ok: false, erro: ERRO_PERMISSAO };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) return { ok: false, erro: "Informe a data (AAAA-MM-DD)." };
+  if (nome.trim().length < 2) return { ok: false, erro: "Dê um nome ao feriado." };
+  if (estado.operacao.feriados.some((f) => f.data === data)) {
+    return { ok: false, erro: "Esta data já está na lista de feriados." };
+  }
+  const id = novoId("fe");
+  mutar("Adicionar feriado", (r) => {
+    r.operacao.feriados.push({ id, data, nome: nome.trim() });
+    evento(r, "sla_configurado", "sistema", id, `Feriado adicionado: ${nome} (${data})`);
+  });
+  return { ok: true, id };
+}
+
+export function removerFeriado(id: ID): Resultado {
+  if (!permitido("editar")) return { ok: false, erro: ERRO_PERMISSAO };
+  mutar("Remover feriado", (r) => {
+    const alvo = r.operacao.feriados.find((f) => f.id === id);
+    if (!alvo) return;
+    r.operacao.feriados = r.operacao.feriados.filter((f) => f.id !== id);
+    evento(r, "sla_configurado", "sistema", id, `Feriado removido: ${alvo.nome}`);
+  });
+  return { ok: true, id };
+}
+
+/** Entrada de conversa por canal — simula o recebimento de um lead. */
+export function criarConversa(entrada: {
+  canalId: ID;
+  pessoaId: ID;
+  negocioId?: ID;
+  mensagem: string;
+}): Resultado {
+  if (!permitido("editar")) return { ok: false, erro: ERRO_PERMISSAO };
+  const numero = estado.numeros.find((n) => n.id === entrada.canalId);
+  if (!numero) return { ok: false, erro: "Canal inválido." };
+  if (!numero.ativo)
+    return { ok: false, erro: "Canal pausado: reative antes de receber conversas." };
+  const pessoa = estado.pessoas.find((p) => p.id === entrada.pessoaId);
+  if (!pessoa) return { ok: false, erro: "Selecione a pessoa que iniciou a conversa." };
+  const texto = entrada.mensagem.trim();
+  if (!texto) return { ok: false, erro: "Escreva a mensagem recebida." };
+  const id = novoId("co");
+  mutar("Receber conversa", (r) => {
+    const whatsapp = numero.canal === "whatsapp";
+    r.conversas.push({
+      id,
+      canal: numero.canal,
+      canalId: numero.id,
+      pessoaId: pessoa.id,
+      ...(entrada.negocioId ? { negocioId: entrada.negocioId } : {}),
+      status: "nova",
+      janela: whatsapp ? "servico" : "fechada",
+      janelaAte: somarHoras(agora(), whatsapp ? 24 : 0),
+      naoLidas: 1,
+      ultimaMensagemEm: agora(),
+      donoId: r.usuarioAtualId,
+    });
+    r.mensagens.push({
+      id: novoId("me"),
+      conversaId: id,
+      autor: "cliente",
+      corpo: texto,
+      em: agora(),
+    });
+    evento(
+      r,
+      "mensagem_recebida",
+      "conversa",
+      id,
+      `Nova conversa em ${numero.rotulo}: ${texto.slice(0, 50)}`,
+    );
+    if (entrada.negocioId) {
+      dispararAutomacoes(r, "mensagem_recebida", entrada.negocioId, agora(), 1, {
+        aplicadas: 0,
+        falhas: 0,
+      });
+    }
+  });
+  return { ok: true, id };
+}
+
+// ---------------------------------------------------------------------------
+// Gates de etapa (F14)
+// ---------------------------------------------------------------------------
+
+export function atualizarGate(etapaId: ID, exige: ExigenciaGate[]): Resultado {
+  if (!permitido("editar")) return { ok: false, erro: ERRO_PERMISSAO };
+  const etapa = estado.etapas.find((e) => e.id === etapaId);
+  if (!etapa) return { ok: false, erro: "Etapa não encontrada." };
+  mutar("Ajustar gate", (r) => {
+    const alvo = r.etapas.find((e) => e.id === etapaId);
+    if (!alvo) return;
+    if (exige.length === 0) delete alvo.gate;
+    else
+      alvo.gate = {
+        exige,
+        descricao: alvo.gate?.descricao ?? `Requisitos para entrar em ${alvo.nome}.`,
+      };
+    evento(
+      r,
+      "campo_alterado",
+      "negocio",
+      etapaId,
+      `Gate de ${alvo.nome}: ${exige.length ? exige.join(", ") : "sem requisitos"}`,
+    );
+  });
+  return { ok: true, id: etapaId };
+}
+
+// ---------------------------------------------------------------------------
+// Motor de automação (F14)
+// ---------------------------------------------------------------------------
+
+interface Acumulado {
+  aplicadas: number;
+  falhas: number;
+}
+
+interface ResultadoAcao {
+  ok: boolean;
+  detalhe: string;
+}
+
+function aplicarAcao(
+  r: Estado,
+  automacao: Automacao,
+  negocio: Negocio,
+  acao: AcaoAutomacao,
+  agoraIso: string,
+): ResultadoAcao {
+  switch (acao.tipo) {
+    case "criar_atividade": {
+      r.atividades.push({
+        id: novoId("at"),
+        tipo: "tarefa",
+        titulo: `Automação · ${automacao.nome}`,
+        entidade: "negocio",
+        entidadeId: negocio.id,
+        vencimento: somarHoras(agoraIso, acao.horas ?? 24),
+        donoId: negocio.donoId,
+      });
+      return { ok: true, detalhe: "Atividade criada" };
+    }
+    case "mover_etapa": {
+      const destino = r.etapas.find((e) => e.id === acao.alvo);
+      if (!destino) return { ok: false, detalhe: "Etapa de destino inexistente." };
+      const atual = r.etapas.find((e) => e.id === negocio.etapaId);
+      if (atual && atual.funilId !== destino.funilId) {
+        return { ok: false, detalhe: "Movimento entre funis bloqueado." };
+      }
+      if (negocio.etapaId === destino.id) return { ok: true, detalhe: "Já estava na etapa" };
+      const pendencias = pendenciasGate(r, negocio, destino);
+      if (pendencias.length > 0) {
+        return { ok: false, detalhe: motivoGate(destino, pendencias) };
+      }
+      negocio.etapaId = destino.id;
+      negocio.atualizadoEm = agoraIso;
+      evento(r, "etapa_movida", "negocio", negocio.id, `Automação moveu para ${destino.nome}`);
+      return { ok: true, detalhe: `Movido para ${destino.nome}` };
+    }
+    case "notificar":
+    case "registrar_nota": {
+      r.notas.push({
+        id: novoId("no"),
+        entidade: "negocio",
+        entidadeId: negocio.id,
+        autorId: r.usuarioAtualId,
+        corpo: `Automação ${automacao.nome}: ${automacao.descricao}`,
+        mencoes: [],
+        em: agoraIso,
+      });
+      return {
+        ok: true,
+        detalhe: acao.tipo === "notificar" ? "Responsável notificado" : "Nota registrada",
+      };
+    }
+    case "definir_prioridade": {
+      negocio.prioridade =
+        acao.alvo === "baixa" || acao.alvo === "media" || acao.alvo === "alta"
+          ? acao.alvo
+          : "media";
+      return { ok: true, detalhe: `Prioridade ${negocio.prioridade}` };
+    }
+    default:
+      return { ok: false, detalhe: "Ação desconhecida." };
+  }
+}
+
+function executarFluxo(
+  r: Estado,
+  automacao: Automacao,
+  negocioId: ID,
+  profundidade: number,
+  agoraIso: string,
+  acumulado: Acumulado,
+): void {
+  const negocio = r.negocios.find((n) => n.id === negocioId);
+  if (!negocio) return;
+
+  let sucesso = true;
+  let detalhe = "";
+  for (const acao of automacao.acoes) {
+    const resultado = aplicarAcao(r, automacao, negocio, acao, agoraIso);
+    if (!resultado.ok) {
+      sucesso = false;
+      detalhe = resultado.detalhe;
+      break;
+    }
+    detalhe = detalhe ? `${detalhe} · ${resultado.detalhe}` : resultado.detalhe;
+  }
+
+  const registro = r.automacoes.find((a) => a.id === automacao.id);
+  if (registro) {
+    registro.ultimaExecucaoEm = agoraIso;
+    if (sucesso) registro.execucoes += 1;
+    else registro.falhas += 1;
+  }
+  r.execucoes.push({
+    id: novoId("ex"),
+    automacaoId: automacao.id,
+    automacaoNome: automacao.nome,
+    em: agoraIso,
+    entidade: "negocio",
+    entidadeId: negocioId,
+    rotulo: negocio.titulo,
+    status: sucesso ? "aplicada" : "falha",
+    detalhe,
+    profundidade,
+  });
+  evento(
+    r,
+    sucesso ? "automacao_executada" : "automacao_falhou",
+    "negocio",
+    negocioId,
+    `${automacao.nome}: ${sucesso ? "aplicada" : detalhe}`,
+  );
+  if (sucesso) acumulado.aplicadas += 1;
+  else acumulado.falhas += 1;
+
+  const moveEtapa = automacao.acoes.some((a) => a.tipo === "mover_etapa");
+  if (!sucesso || !moveEtapa) return;
+
+  for (const proxima of r.automacoes.filter((a) => a.ativa && a.gatilho === "etapa_movida")) {
+    if (profundidade >= MAX_PROFUNDIDADE) {
+      r.execucoes.push({
+        id: novoId("ex"),
+        automacaoId: proxima.id,
+        automacaoNome: proxima.nome,
+        em: agoraIso,
+        entidade: "negocio",
+        entidadeId: negocioId,
+        rotulo: negocio.titulo,
+        status: "falha",
+        detalhe: `Anti-loop: profundidade máxima (${MAX_PROFUNDIDADE}) atingida antes de executar.`,
+        profundidade: profundidade + 1,
+      });
+      acumulado.falhas += 1;
+      continue;
+    }
+    if (combinaAutomacao(r, negocio, proxima, agoraIso)) {
+      executarFluxo(r, proxima, negocioId, profundidade + 1, agoraIso, acumulado);
+    }
+  }
+}
+
+/** Dispara os fluxos ativos de um gatilho sobre um registro (usado pelo kernel). */
+function dispararAutomacoes(
+  r: Estado,
+  gatilho: Automacao["gatilho"],
+  negocioId: ID,
+  agoraIso: string,
+  profundidade: number,
+  acumulado: Acumulado,
+): void {
+  const negocio = r.negocios.find((n) => n.id === negocioId);
+  if (!negocio) return;
+  for (const automacao of r.automacoes.filter((a) => a.ativa && a.gatilho === gatilho)) {
+    if (!combinaAutomacao(r, negocio, automacao, agoraIso)) continue;
+    executarFluxo(r, automacao, negocioId, profundidade, agoraIso, acumulado);
+  }
+}
+
+export interface ResultadoAutomacao {
+  ok: boolean;
+  aplicadas?: number;
+  falhas?: number;
+  erro?: string;
+}
+
+export function executarAutomacao(id: ID): ResultadoAutomacao {
+  if (!permitido("editar")) return { ok: false, erro: ERRO_PERMISSAO };
+  const automacao = estado.automacoes.find((a) => a.id === id);
+  if (!automacao) return { ok: false, erro: "Automação não encontrada." };
+  if (!automacao.ativa) return { ok: false, erro: "Ative o fluxo antes de executar." };
+  const agoraIso = agora();
+  const alvos = negociosCorrespondentes(estado, automacao, agoraIso);
+  if (alvos.length === 0) return { ok: false, erro: "Nenhum negócio atende às condições hoje." };
+  const ids = alvos.map((n) => n.id);
+  const acumulado: Acumulado = { aplicadas: 0, falhas: 0 };
+
+  mutar("Executar automação", (r) => {
+    for (const negocioId of ids) {
+      const negocio = r.negocios.find((n) => n.id === negocioId);
+      if (!negocio) continue;
+      if (!combinaAutomacao(r, negocio, automacao, agoraIso)) continue;
+      executarFluxo(r, automacao, negocioId, 1, agoraIso, acumulado);
+    }
+  });
+
+  return { ok: true, aplicadas: acumulado.aplicadas, falhas: acumulado.falhas };
+}
+
+export function alternarAutomacao(id: ID): Resultado {
+  if (!permitido("editar")) return { ok: false, erro: ERRO_PERMISSAO };
+  mutar("Alternar automação", (r) => {
+    const alvo = r.automacoes.find((a) => a.id === id);
+    if (!alvo) return;
+    alvo.ativa = !alvo.ativa;
+    evento(
+      r,
+      "automacao_executada",
+      "sistema",
+      id,
+      `Fluxo ${alvo.ativa ? "ativado" : "pausado"}: ${alvo.nome}`,
+    );
+  });
+  return { ok: true, id };
+}
+
+export function criarAutomacao(entrada: {
+  nome: string;
+  descricao: string;
+  gatilho: Automacao["gatilho"];
+  condicoes: Automacao["condicoes"];
+  acoes: Automacao["acoes"];
+}): Resultado {
+  if (!permitido("editar")) return { ok: false, erro: ERRO_PERMISSAO };
+  const nome = entrada.nome.trim();
+  if (nome.length < 3) return { ok: false, erro: "Dê um nome ao fluxo." };
+  if (entrada.acoes.length === 0) return { ok: false, erro: "Adicione ao menos uma ação." };
+  const id = novoId("au");
+  mutar("Criar automação", (r) => {
+    r.automacoes.push({
+      id,
+      nome,
+      descricao: entrada.descricao.trim() || "Fluxo criado no construtor de automações.",
+      ativa: false,
+      gatilho: entrada.gatilho,
+      condicoes: entrada.condicoes,
+      acoes: entrada.acoes,
+      execucoes: 0,
+      falhas: 0,
+    });
+    evento(r, "automacao_executada", "sistema", id, `Fluxo criado: ${nome}`);
+  });
+  return { ok: true, id };
+}
+
+export function limparExecucoes(): void {
+  mutar(
+    "Limpar dead-letter",
+    (r) => {
+      r.execucoes = r.execucoes.filter((e) => e.status === "aplicada");
+    },
+    false,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Lixeira e desfazer
 // ---------------------------------------------------------------------------
 
@@ -1100,11 +1596,16 @@ export function limparWorkspace(): void {
     r.lixeira = [];
     r.importacoes = [];
     r.eventos = [];
+    r.funis = vazio.funis;
     r.etapas = vazio.etapas;
     r.motivosPerda = vazio.motivosPerda;
     r.produtos = vazio.produtos;
     r.filas = vazio.filas;
     r.regras = vazio.regras;
+    r.numeros = vazio.numeros;
+    r.operacao = vazio.operacao;
+    r.automacoes = vazio.automacoes;
+    r.execucoes = [];
   });
 }
 

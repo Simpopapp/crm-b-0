@@ -21,6 +21,7 @@ import {
   MoreHorizontal,
   Plus,
   RotateCcw,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -39,6 +40,7 @@ import {
 } from "@/components/crm/ui-bits";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -66,6 +68,7 @@ import {
   semaforoNegocio,
 } from "@/lib/crm/selectors";
 import {
+  atualizarGate,
   criarAtividade,
   criarNegocio,
   empurrarFechamento,
@@ -75,7 +78,8 @@ import {
   useCrm,
   type Resultado,
 } from "@/lib/crm/store";
-import type { Etapa, Estado, Negocio } from "@/lib/crm/types";
+import { ROTULO_GATE } from "@/lib/crm/funis";
+import type { Etapa, Estado, ExigenciaGate, Negocio } from "@/lib/crm/types";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/pipeline")({
@@ -290,6 +294,7 @@ function CartaoNegocio({
   const parado = diasParado(estado, negocio, agora);
   const semaforo = semaforoNegocio(estado, negocio, agora);
   const proxima = proximaAtividade(estado, negocio.id);
+  const funilDoCartao = estado.etapas.find((e) => e.id === negocio.etapaId)?.funilId;
 
   function aoClicar(evento: MouseEvent<HTMLDivElement>) {
     const alvo = evento.target as HTMLElement;
@@ -361,8 +366,12 @@ function CartaoNegocio({
         </div>
       </div>
 
-      {(negocio.empurroes > 0 || negocio.status !== "aberto" || proxima) && (
+      {(negocio.empurroes > 0 ||
+        negocio.status !== "aberto" ||
+        proxima ||
+        negocio.prioridade === "alta") && (
         <div className="flex flex-wrap items-center gap-1">
+          {negocio.prioridade === "alta" && <Badge tom="danger">Prioridade alta</Badge>}
           {negocio.empurroes > 0 && <Badge tom="warning">Empurrado {negocio.empurroes}x</Badge>}
           {negocio.status !== "aberto" && (
             <Badge tom={TOM_STATUS[negocio.status].tom}>{TOM_STATUS[negocio.status].rotulo}</Badge>
@@ -392,13 +401,71 @@ function CartaoNegocio({
         }}
         className={cn(inputClasse, "px-1.5 py-0.5 text-[11px] text-muted-foreground")}
       >
-        {estado.etapas.map((etapa) => (
-          <option key={etapa.id} value={etapa.id}>
-            {etapa.nome}
-          </option>
-        ))}
+        {estado.etapas
+          .filter((etapa) => etapa.funilId === funilDoCartao)
+          .map((etapa) => (
+            <option key={etapa.id} value={etapa.id}>
+              {etapa.nome}
+              {etapa.gate ? " 🔒" : ""}
+            </option>
+          ))}
       </select>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Gate da etapa
+// ---------------------------------------------------------------------------
+
+const EXIGENCIAS: ExigenciaGate[] = [
+  "valor",
+  "contato",
+  "proposta_enviada",
+  "proxima_atividade",
+  "qualificado",
+];
+
+function MenuGate({ etapa }: { etapa: Etapa }) {
+  const exige = etapa.gate?.exige ?? [];
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          title={etapa.gate?.descricao ?? "Etapa sem requisitos de entrada"}
+          className={cn(
+            "mt-0.5 inline-flex items-center gap-1 rounded px-1 py-0.5 text-[10.5px] font-medium",
+            exige.length ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-accent",
+          )}
+        >
+          <ShieldCheck className="size-3" />
+          {exige.length ? `${exige.length} requisito${exige.length === 1 ? "" : "s"}` : "sem gate"}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-60">
+        <DropdownMenuLabel className="text-[10.5px] uppercase tracking-wider text-muted-foreground">
+          Gate de entrada
+        </DropdownMenuLabel>
+        {EXIGENCIAS.map((exigencia) => (
+          <DropdownMenuCheckboxItem
+            key={exigencia}
+            checked={exige.includes(exigencia)}
+            onSelect={(evento) => evento.preventDefault()}
+            onCheckedChange={(marcado) => {
+              const proximo = marcado
+                ? [...exige, exigencia]
+                : exige.filter((item) => item !== exigencia);
+              const resultado = atualizarGate(etapa.id, proximo);
+              if (!resultado.ok) toast.error(resultado.erro);
+            }}
+            className="text-[12px]"
+          >
+            {ROTULO_GATE[exigencia]}
+          </DropdownMenuCheckboxItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -410,6 +477,7 @@ function Pipeline() {
   const estado = useCrm();
   const [agora] = useState(() => new Date().toISOString());
   const [visao, setVisao] = useState<Visao>("kanban");
+  const [funilId, setFunilId] = useState(estado.funis[0]?.id ?? "fn-vendas");
   const [alvo, setAlvo] = useState<AlvoFicha | null>(null);
   const [novoAberto, setNovoAberto] = useState(false);
 
@@ -431,13 +499,36 @@ function Pipeline() {
   // Calendário
   const [mesBase, setMesBase] = useState(agora);
 
-  const abertos = useMemo(
-    () => estado.negocios.filter((n) => n.status === "aberto" && !n.excluidoEm),
-    [estado.negocios],
+  const etapasFunil = useMemo(
+    () => estado.etapas.filter((e) => e.funilId === funilId),
+    [estado.etapas, funilId],
   );
-  const todos = useMemo(() => estado.negocios.filter((n) => !n.excluidoEm), [estado.negocios]);
+  const idsFunil = useMemo(() => new Set(etapasFunil.map((e) => e.id)), [etapasFunil]);
+  const abertos = useMemo(
+    () =>
+      estado.negocios.filter(
+        (n) => n.status === "aberto" && !n.excluidoEm && idsFunil.has(n.etapaId),
+      ),
+    [estado.negocios, idsFunil],
+  );
+  const todos = useMemo(
+    () => estado.negocios.filter((n) => !n.excluidoEm && idsFunil.has(n.etapaId)),
+    [estado.negocios, idsFunil],
+  );
   const m = useMemo(() => metricas(estado, agora), [estado, agora]);
-  const ticketMedio = abertos.length ? Math.round(m.pipelineCentavos / abertos.length) : 0;
+  const escopo = useMemo(() => {
+    const doFunil = estado.negocios.filter((n) => !n.excluidoEm && idsFunil.has(n.etapaId));
+    const ganhos = doFunil.filter((n) => n.status === "ganho");
+    const perdidos = doFunil.filter((n) => n.status === "perdido");
+    return {
+      pipelineCentavos: abertos.reduce((acc, n) => acc + n.valorCentavos, 0),
+      ganhosCentavos: ganhos.reduce((acc, n) => acc + n.valorCentavos, 0),
+      ganhosQtd: ganhos.length,
+      perdidosQtd: perdidos.length,
+      esfriando: abertos.filter((n) => diasParado(estado, n, agora) >= 7).length,
+    };
+  }, [estado, abertos, idsFunil, agora]);
+  const ticketMedio = abertos.length ? Math.round(escopo.pipelineCentavos / abertos.length) : 0;
   const empresas = useMemo(
     () =>
       estado.empresas
@@ -570,6 +661,44 @@ function Pipeline() {
         }
       />
 
+      <div role="tablist" aria-label="Funil ativo" className="flex flex-wrap items-stretch gap-1.5">
+        {estado.funis
+          .filter((funil) => funil.ativo)
+          .map((funil) => {
+            const ativo = funil.id === funilId;
+            const quantidade = estado.negocios.filter(
+              (n) =>
+                !n.excluidoEm &&
+                n.status === "aberto" &&
+                estado.etapas.some((e) => e.id === n.etapaId && e.funilId === funil.id),
+            ).length;
+            return (
+              <button
+                key={funil.id}
+                type="button"
+                role="tab"
+                aria-selected={ativo}
+                onClick={() => {
+                  setFunilId(funil.id);
+                  setEtapaId("");
+                }}
+                className={cn(
+                  "rounded-md border px-2.5 py-1 text-left transition-colors",
+                  ativo ? "border-primary/50 bg-primary/10" : "border-border hover:bg-accent",
+                )}
+              >
+                <span className="flex items-center gap-1.5 text-[12px] font-medium">
+                  {funil.nome}
+                  <span className="num rounded bg-secondary px-1 text-[10.5px] text-muted-foreground">
+                    {quantidade}
+                  </span>
+                </span>
+                <span className="block text-[10.5px] text-muted-foreground">{funil.descricao}</span>
+              </button>
+            );
+          })}
+      </div>
+
       {novoAberto && (
         <form
           onSubmit={criar}
@@ -612,13 +741,16 @@ function Pipeline() {
                 ))}
               </select>
             </Field>
-            <Field rotulo="Etapa inicial">
+            <Field
+              rotulo="Etapa inicial"
+              dica={`funil: ${estado.funis.find((f) => f.id === funilId)?.nome ?? "—"}`}
+            >
               <select
-                value={etapaId || (estado.etapas[0]?.id ?? "")}
+                value={etapaId || (etapasFunil[0]?.id ?? "")}
                 onChange={(evento) => setEtapaId(evento.target.value)}
                 className={inputClasse}
               >
-                {estado.etapas.map((etapa) => (
+                {etapasFunil.map((etapa) => (
                   <option key={etapa.id} value={etapa.id}>
                     {etapa.nome}
                   </option>
@@ -657,8 +789,8 @@ function Pipeline() {
       >
         <StatCard
           rotulo="Pipeline aberto"
-          valor={<MoneyText centavos={m.pipelineCentavos} />}
-          detalhe={`${m.porEtapa.length} etapas ativas`}
+          valor={<MoneyText centavos={escopo.pipelineCentavos} />}
+          detalhe={`${etapasFunil.length} etapas neste funil`}
         />
         <StatCard
           rotulo="Negócios abertos"
@@ -672,16 +804,16 @@ function Pipeline() {
         />
         <StatCard
           rotulo="Esfriando"
-          valor={m.esfriando}
+          valor={escopo.esfriando}
           detalhe="≥ 7 dias parados"
-          destaque={m.esfriando > 0}
+          destaque={escopo.esfriando > 0}
         />
         <StatCard
           rotulo="Ganhos do período"
-          valor={<MoneyText centavos={m.ganhosCentavos} />}
-          detalhe={`${m.ganhosQtd} ${m.ganhosQtd === 1 ? "ganho" : "ganhos"} · ${m.perdidosQtd} ${
-            m.perdidosQtd === 1 ? "perda" : "perdas"
-          }`}
+          valor={<MoneyText centavos={escopo.ganhosCentavos} />}
+          detalhe={`${escopo.ganhosQtd} ${escopo.ganhosQtd === 1 ? "ganho" : "ganhos"} · ${
+            escopo.perdidosQtd
+          } ${escopo.perdidosQtd === 1 ? "perda" : "perdas"}`}
         />
       </section>
 
@@ -704,7 +836,7 @@ function Pipeline() {
             />
           ) : (
             <div className="flex gap-2.5 overflow-x-auto pb-2">
-              {estado.etapas.map((etapa) => {
+              {etapasFunil.map((etapa) => {
                 const cartoes = abertos
                   .filter((negocio) => negocio.etapaId === etapa.id)
                   .sort((a, b) => b.valorCentavos - a.valorCentavos);
@@ -746,6 +878,7 @@ function Pipeline() {
                           compacto
                           className="text-[11px] text-muted-foreground"
                         />
+                        <MenuGate etapa={etapa} />
                       </div>
                       {estourouWip && (
                         <span title={`WIP estourado: ${cartoes.length} de ${etapa.wip}`}>
@@ -789,11 +922,11 @@ function Pipeline() {
             </span>{" "}
             ·{" "}
             <span className="num">
-              {m.ganhosQtd} {m.ganhosQtd === 1 ? "ganho" : "ganhos"}
+              {escopo.ganhosQtd} {escopo.ganhosQtd === 1 ? "ganho" : "ganhos"}
             </span>{" "}
             ·{" "}
             <span className="num">
-              {m.perdidosQtd} {m.perdidosQtd === 1 ? "perdido" : "perdidos"}
+              {escopo.perdidosQtd} {escopo.perdidosQtd === 1 ? "perdido" : "perdidos"}
             </span>{" "}
             — abra a visão Lista para tratá-los.
           </p>
@@ -991,9 +1124,10 @@ function Pipeline() {
                               }}
                               className={cn(inputClasse, "max-w-[150px] px-1.5 py-0.5 text-[11px]")}
                             >
-                              {estado.etapas.map((etapa) => (
+                              {etapasFunil.map((etapa) => (
                                 <option key={etapa.id} value={etapa.id}>
                                   {etapa.nome}
+                                  {etapa.gate ? " 🔒" : ""}
                                 </option>
                               ))}
                             </select>

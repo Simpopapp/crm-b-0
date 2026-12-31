@@ -7,6 +7,41 @@ export type Papel = "admin" | "membro" | "visualizador";
 
 export type Canal = "whatsapp" | "email" | "telefone";
 
+/** Canais de conversa (Etapa 2 — F13): telefone não é canal de inbox. */
+export type CanalConversa = "whatsapp" | "instagram" | "webchat" | "email";
+
+export interface NumeroCanal {
+  id: ID;
+  rotulo: string;
+  canal: CanalConversa;
+  identidade: string;
+  franquiaMensal: number;
+  mensagensUsadas: number;
+  ativo: boolean;
+}
+
+export interface Turno {
+  id: ID;
+  /** 0 = domingo … 6 = sábado */
+  dia: number;
+  inicio: string;
+  fim: string;
+}
+
+export interface Feriado {
+  id: ID;
+  /** AAAA-MM-DD */
+  data: string;
+  nome: string;
+}
+
+export interface Operacao {
+  slaPrimeiraRespostaMin: number;
+  slaProximaRespostaMin: number;
+  turnos: Turno[];
+  feriados: Feriado[];
+}
+
 export type PapelComite =
   "decisor" | "financeiro" | "tecnico" | "influenciador" | "champion" | "bloqueador";
 
@@ -61,6 +96,7 @@ export interface Negocio {
   empurroes: number;
   origem: string;
   donoId: ID;
+  prioridade?: "baixa" | "media" | "alta";
   criadoEm: string;
   atualizadoEm: string;
   ganhoEm?: string;
@@ -72,7 +108,8 @@ export type JanelaConversa = "ctwa" | "servico" | "fechada";
 
 export interface Conversa {
   id: ID;
-  canal: Canal;
+  canal: CanalConversa;
+  canalId?: ID;
   pessoaId?: ID;
   negocioId?: ID;
   status: StatusConversa;
@@ -185,11 +222,80 @@ export interface Regra {
   execucoes: number;
 }
 
+export interface Funil {
+  id: ID;
+  nome: string;
+  descricao: string;
+  ativo: boolean;
+}
+
+export type ExigenciaGate =
+  "valor" | "contato" | "proposta_enviada" | "proxima_atividade" | "qualificado";
+
+export interface GateEtapa {
+  exige: ExigenciaGate[];
+  descricao: string;
+}
+
 export interface Etapa {
   id: ID;
+  funilId: ID;
   nome: string;
   wip?: number;
   cor: "neutral" | "primary" | "success" | "warning" | "danger";
+  gate?: GateEtapa;
+}
+
+// --- Automação (F14) -------------------------------------------------------
+
+export type GatilhoAutomacao =
+  | "negocio_criado"
+  | "etapa_movida"
+  | "mensagem_recebida"
+  | "atividade_vencida"
+  | "proposta_visualizada";
+
+export type CampoCondicao =
+  "valor_min" | "etapa" | "origem" | "canal" | "dias_parado" | "sem_proxima_atividade";
+
+export interface CondicaoAutomacao {
+  campo: CampoCondicao;
+  valor: string;
+}
+
+export type TipoAcaoAutomacao =
+  "criar_atividade" | "mover_etapa" | "notificar" | "registrar_nota" | "definir_prioridade";
+
+export interface AcaoAutomacao {
+  tipo: TipoAcaoAutomacao;
+  alvo?: string;
+  horas?: number;
+}
+
+export interface Automacao {
+  id: ID;
+  nome: string;
+  descricao: string;
+  ativa: boolean;
+  gatilho: GatilhoAutomacao;
+  condicoes: CondicaoAutomacao[];
+  acoes: AcaoAutomacao[];
+  execucoes: number;
+  falhas: number;
+  ultimaExecucaoEm?: string;
+}
+
+export interface ExecucaoAutomacao {
+  id: ID;
+  automacaoId: ID;
+  automacaoNome: string;
+  em: string;
+  entidade: "negocio" | "conversa";
+  entidadeId: ID;
+  rotulo: string;
+  status: "aplicada" | "falha";
+  detalhe: string;
+  profundidade: number;
 }
 
 export interface MotivoPerda {
@@ -213,7 +319,12 @@ export type TipoEvento =
   | "registro_restaurado"
   | "importacao"
   | "lgpd"
-  | "regra_executada";
+  | "regra_executada"
+  | "automacao_executada"
+  | "automacao_falhou"
+  | "gate_bloqueado"
+  | "canal_alterado"
+  | "sla_configurado";
 
 export interface Evento {
   id: ID;
@@ -253,8 +364,13 @@ export interface Preferencias {
 
 export interface Estado {
   schemaVersion: number;
+  funis: Funil[];
   etapas: Etapa[];
   motivosPerda: MotivoPerda[];
+  numeros: NumeroCanal[];
+  operacao: Operacao;
+  automacoes: Automacao[];
+  execucoes: ExecucaoAutomacao[];
   empresas: Empresa[];
   pessoas: Pessoa[];
   negocios: Negocio[];

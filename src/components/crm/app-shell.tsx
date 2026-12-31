@@ -13,12 +13,14 @@ import {
   MessageSquare,
   MoonStar,
   Plus,
+  Radio,
   Search,
   Settings,
   Sun,
   Undo2,
   Users,
   Video,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -41,9 +43,11 @@ import {
 const NAV = [
   { to: "/", rotulo: "Meu Dia", icone: LayoutDashboard, letra: "d" },
   { to: "/conversas", rotulo: "Conversas", icone: MessageSquare, letra: "c" },
+  { to: "/canais", rotulo: "Canais & SLA", icone: Radio, letra: "n" },
   { to: "/pipeline", rotulo: "Pipeline", icone: KanbanSquare, letra: "p" },
   { to: "/contatos", rotulo: "Contatos", icone: Contact, letra: "t" },
   { to: "/filas", rotulo: "Filas", icone: ListFilter, letra: "f" },
+  { to: "/automacoes", rotulo: "Automações", icone: Zap, letra: "u" },
   { to: "/agenda", rotulo: "Agenda", icone: CalendarDays, letra: "a" },
   { to: "/propostas", rotulo: "Propostas", icone: FileText, letra: "o" },
   { to: "/relatorios", rotulo: "Relatórios", icone: BarChart3, letra: "r" },

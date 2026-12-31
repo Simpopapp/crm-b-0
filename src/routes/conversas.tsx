@@ -39,6 +39,7 @@ import {
   inputClasse,
 } from "@/components/crm/ui-bits";
 import { cn } from "@/lib/utils";
+import { formatarMinutos, slaConversa } from "@/lib/crm/canais";
 import { chaveDia, dataCurta, diferencaEmHoras, horaCurta, relativo } from "@/lib/crm/format";
 import { contemTexto, formatarTelefone, pedidoDeOptOut } from "@/lib/crm/hygiene";
 import {
@@ -61,7 +62,7 @@ import {
   useCrm,
 } from "@/lib/crm/store";
 import type {
-  Canal,
+  CanalConversa,
   Conversa,
   Estado,
   JanelaConversa,
@@ -107,16 +108,18 @@ const FILTROS = [
 
 type FiltroId = (typeof FILTROS)[number]["id"];
 
-const ROTULO_CANAL: Record<Canal, string> = {
+const ROTULO_CANAL: Record<CanalConversa, string> = {
   whatsapp: "WhatsApp",
+  instagram: "Instagram",
+  webchat: "Webchat",
   email: "E-mail",
-  telefone: "Telefone",
 };
 
-const TOM_CANAL: Record<Canal, TomBadge> = {
+const TOM_CANAL: Record<CanalConversa, TomBadge> = {
   whatsapp: "success",
+  instagram: "danger",
+  webchat: "primary",
   email: "neutral",
-  telefone: "primary",
 };
 
 const ROTULO_STATUS: Record<StatusConversa, string> = {
@@ -260,6 +263,7 @@ function Conversas() {
   }, []);
 
   const [filtro, setFiltro] = useState<FiltroId>("todas");
+  const [canal, setCanal] = useState<CanalConversa | "todos">("todos");
   const [busca, setBusca] = useState("");
   const [selecionadaId, setSelecionadaId] = useState<string | null>(null);
 
@@ -288,6 +292,7 @@ function Conversas() {
     () =>
       abertas.filter((conversa) => {
         if (!combinaFiltro(filtro, estado, conversa, agora)) return false;
+        if (canal !== "todos" && conversa.canal !== canal) return false;
         const termo = busca.trim();
         if (!termo) return true;
         const pessoa = pessoaPorId(estado, conversa.pessoaId);
@@ -298,7 +303,7 @@ function Conversas() {
           contemTexto(pessoa?.telefone ?? "", termo)
         );
       }),
-    [abertas, filtro, estado, busca, agora],
+    [abertas, filtro, estado, busca, agora, canal],
   );
 
   // Seleção explícita; sem escolha, abre a primeira conversa da visão.
@@ -329,6 +334,31 @@ function Conversas() {
           </>
         }
       />
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        {(["todos", "whatsapp", "instagram", "webchat", "email"] as const).map((opcao) => {
+          const ativo = canal === opcao;
+          const quantidade =
+            opcao === "todos" ? abertas.length : abertas.filter((c) => c.canal === opcao).length;
+          return (
+            <button
+              key={opcao}
+              type="button"
+              aria-pressed={ativo}
+              onClick={() => setCanal(opcao)}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] transition-colors",
+                ativo
+                  ? "border-primary/50 bg-primary/10 font-medium text-primary"
+                  : "border-border text-muted-foreground hover:bg-accent",
+              )}
+            >
+              {opcao === "todos" ? "Todos os canais" : ROTULO_CANAL[opcao]}
+              <span className="num text-[10.5px] opacity-70">{quantidade}</span>
+            </button>
+          );
+        })}
+      </div>
 
       <div className="grid min-h-0 gap-0 overflow-hidden rounded-lg border border-border bg-card lg:h-[calc(100vh-9.5rem)] lg:grid-cols-[300px_minmax(0,1fr)_300px]">
         <ColunaFilas
@@ -701,6 +731,8 @@ function ThreadConversa({
   const pedidoOptOut = estado.mensagens.some(
     (m) => m.conversaId === conversa.id && m.autor === "cliente" && pedidoDeOptOut(m.corpo),
   );
+  const numero = estado.numeros.find((n) => n.id === conversa.canalId);
+  const sla = slaConversa(estado, conversa, agora);
 
   return (
     <>
@@ -715,9 +747,34 @@ function ThreadConversa({
                 </h2>
                 <Badge tom={TOM_STATUS[conversa.status]}>{ROTULO_STATUS[conversa.status]}</Badge>
                 {conversa.naoLidas > 0 && <Badge tom="danger">{conversa.naoLidas} não lidas</Badge>}
+                {sla.alvoMin > 0 && (
+                  <Badge
+                    tom={
+                      sla.aguardandoCliente
+                        ? "neutral"
+                        : sla.status === "violado"
+                          ? "danger"
+                          : sla.status === "em_risco"
+                            ? "warning"
+                            : "success"
+                    }
+                  >
+                    <span
+                      title={`Alvo de ${formatarMinutos(sla.alvoMin)} · ${formatarMinutos(
+                        sla.decorridoMin,
+                      )} de expediente decorridos`}
+                    >
+                      {sla.aguardandoCliente
+                        ? "SLA pausado"
+                        : sla.status === "violado"
+                          ? "SLA estourado"
+                          : `SLA ${formatarMinutos(sla.restanteMin)}`}
+                    </span>
+                  </Badge>
+                )}
               </div>
               <p className="truncate text-[11.5px] text-muted-foreground">
-                {empresa?.nome ?? "Sem empresa"} · {ROTULO_CANAL[conversa.canal]}
+                {empresa?.nome ?? "Sem empresa"} · {numero?.rotulo ?? ROTULO_CANAL[conversa.canal]}
               </p>
             </div>
           </div>

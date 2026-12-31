@@ -1,17 +1,198 @@
 // Semeadura do workspace demonstrativo (PRD §6). Datas relativas ao "agora"
 // recebido, para que Meu Dia/Agenda sempre tenham conteúdo coerente.
-import type { Estado, Etapa, Mensagem } from "./types";
+import type { Automacao, Estado, Etapa, Funil, Mensagem, NumeroCanal, Operacao } from "./types";
 import { somarDias, somarHoras } from "./format";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
+
+export const FUNIS: Funil[] = [
+  {
+    id: "fn-vendas",
+    nome: "Vendas novas",
+    descricao: "Aquisição: do lead ao contrato assinado.",
+    ativo: true,
+  },
+  {
+    id: "fn-expansao",
+    nome: "Expansão de conta",
+    descricao: "Renovação e upsell na base instalada.",
+    ativo: true,
+  },
+];
 
 export const ETAPAS: Etapa[] = [
-  { id: "et-novo", nome: "Novo", cor: "neutral" },
-  { id: "et-qualif", nome: "Qualificação", cor: "primary" },
-  { id: "et-diag", nome: "Diagnóstico", cor: "primary" },
-  { id: "et-prop", nome: "Proposta", cor: "warning", wip: 4 },
-  { id: "et-negoc", nome: "Negociação", cor: "warning" },
-  { id: "et-fecha", nome: "Fechamento", cor: "success" },
+  { id: "et-novo", funilId: "fn-vendas", nome: "Novo", cor: "neutral" },
+  {
+    id: "et-qualif",
+    funilId: "fn-vendas",
+    nome: "Qualificação",
+    cor: "primary",
+    gate: { exige: ["contato"], descricao: "Só avança com um contato identificado." },
+  },
+  {
+    id: "et-diag",
+    funilId: "fn-vendas",
+    nome: "Diagnóstico",
+    cor: "primary",
+    gate: {
+      exige: ["valor", "qualificado"],
+      descricao: "Diagnóstico exige valor estimado e qualificação registrada.",
+    },
+  },
+  {
+    id: "et-prop",
+    funilId: "fn-vendas",
+    nome: "Proposta",
+    cor: "warning",
+    wip: 4,
+    gate: {
+      exige: ["valor", "proxima_atividade"],
+      descricao: "Proposta exige valor e próximo passo agendado.",
+    },
+  },
+  {
+    id: "et-negoc",
+    funilId: "fn-vendas",
+    nome: "Negociação",
+    cor: "warning",
+    gate: { exige: ["proposta_enviada"], descricao: "Negociação só abre com proposta enviada." },
+  },
+  {
+    id: "et-fecha",
+    funilId: "fn-vendas",
+    nome: "Fechamento",
+    cor: "success",
+    gate: {
+      exige: ["proposta_enviada", "proxima_atividade"],
+      descricao: "Fechamento exige proposta enviada e data de assinatura agendada.",
+    },
+  },
+  { id: "et-exp-diagn", funilId: "fn-expansao", nome: "Diagnóstico de uso", cor: "neutral" },
+  {
+    id: "et-exp-renov",
+    funilId: "fn-expansao",
+    nome: "Renovação",
+    cor: "primary",
+    gate: { exige: ["contato"], descricao: "Renovação exige o decisor mapeado." },
+  },
+  {
+    id: "et-exp-upsell",
+    funilId: "fn-expansao",
+    nome: "Upsell",
+    cor: "warning",
+    gate: {
+      exige: ["valor", "proxima_atividade"],
+      descricao: "Upsell exige valor e próximo passo agendado.",
+    },
+  },
+];
+
+export const NUMEROS: NumeroCanal[] = [
+  {
+    id: "nc-wa-sp",
+    rotulo: "WhatsApp · Vendas SP",
+    canal: "whatsapp",
+    identidade: "+55 11 4002-8922",
+    franquiaMensal: 1000,
+    mensagensUsadas: 812,
+    ativo: true,
+  },
+  {
+    id: "nc-wa-rj",
+    rotulo: "WhatsApp · Expansão RJ",
+    canal: "whatsapp",
+    identidade: "+55 21 4002-7710",
+    franquiaMensal: 500,
+    mensagensUsadas: 133,
+    ativo: true,
+  },
+  {
+    id: "nc-ig",
+    rotulo: "Instagram Direct",
+    canal: "instagram",
+    identidade: "@receitacrm",
+    franquiaMensal: 0,
+    mensagensUsadas: 0,
+    ativo: true,
+  },
+  {
+    id: "nc-web",
+    rotulo: "Webchat do site",
+    canal: "webchat",
+    identidade: "receitacrm.com.br",
+    franquiaMensal: 0,
+    mensagensUsadas: 0,
+    ativo: true,
+  },
+  {
+    id: "nc-mail",
+    rotulo: "E-mail comercial",
+    canal: "email",
+    identidade: "vendas@receitacrm.com.br",
+    franquiaMensal: 0,
+    mensagensUsadas: 0,
+    ativo: true,
+  },
+];
+
+export const OPERACAO: Operacao = {
+  slaPrimeiraRespostaMin: 15,
+  slaProximaRespostaMin: 240,
+  turnos: [
+    { id: "tu-1", dia: 1, inicio: "09:00", fim: "18:00" },
+    { id: "tu-2", dia: 2, inicio: "09:00", fim: "18:00" },
+    { id: "tu-3", dia: 3, inicio: "09:00", fim: "18:00" },
+    { id: "tu-4", dia: 4, inicio: "09:00", fim: "18:00" },
+    { id: "tu-5", dia: 5, inicio: "09:00", fim: "17:00" },
+  ],
+  feriados: [
+    { id: "fe-1", data: "2026-01-01", nome: "Confraternização universal" },
+    { id: "fe-2", data: "2026-12-25", nome: "Natal" },
+  ],
+};
+
+export const AUTOMACOES: Automacao[] = [
+  {
+    id: "au-lead",
+    nome: "Lead de anúncio entra em prioridade alta",
+    descricao:
+      "Todo lead vindo de anúncio CTWA ganha prioridade alta e uma nota de origem; a tarefa de primeiro contato fica com a regra simples.",
+    ativa: true,
+    gatilho: "negocio_criado",
+    condicoes: [{ campo: "origem", valor: "CTWA" }],
+    acoes: [{ tipo: "definir_prioridade", alvo: "alta" }, { tipo: "registrar_nota" }],
+    execucoes: 18,
+    falhas: 0,
+  },
+  {
+    id: "au-proposta",
+    nome: "Proposta visualizada vira follow-up",
+    descricao: "Cliente abriu a proposta: cria tarefa de fechamento em 4h e move para Negociação.",
+    ativa: true,
+    gatilho: "proposta_visualizada",
+    condicoes: [{ campo: "valor_min", valor: "0" }],
+    acoes: [
+      { tipo: "criar_atividade", horas: 4 },
+      { tipo: "mover_etapa", alvo: "et-negoc" },
+    ],
+    execucoes: 7,
+    falhas: 1,
+  },
+  {
+    id: "au-esfriando",
+    nome: "Negócio esfriando recebe resgate",
+    descricao:
+      "Sem interação há 7 dias e sem próximo passo: notifica o dono e registra nota de resgate.",
+    ativa: true,
+    gatilho: "atividade_vencida",
+    condicoes: [
+      { campo: "dias_parado", valor: "7" },
+      { campo: "sem_proxima_atividade", valor: "sim" },
+    ],
+    acoes: [{ tipo: "notificar" }, { tipo: "registrar_nota" }],
+    execucoes: 4,
+    falhas: 0,
+  },
 ];
 
 const MOTIVOS = [
@@ -185,6 +366,17 @@ export function criarEstadoInicial(agoraIso: string): Estado {
       criadoEm: d(-80),
       atualizadoEm: h(-30),
     },
+    {
+      id: "pe-bruno",
+      nome: "Bruno Tavares",
+      email: "bruno.tavares@outlook.com",
+      telefone: "+5521998877112",
+      cargo: "Fundador",
+      papeis: [] as const,
+      consentimento: { whatsapp: true, email: true, telefone: false, atualizadoEm: h(-1) },
+      criadoEm: h(-1),
+      atualizadoEm: h(-1),
+    },
   ];
 
   const negocios = [
@@ -310,12 +502,72 @@ export function criarEstadoInicial(agoraIso: string): Estado {
       criadoEm: d(-50),
       atualizadoEm: d(-14),
     },
+    {
+      id: "ne-exp-horizonte",
+      titulo: "Horizonte Sul · renovação 2027",
+      pessoaId: "pe-luiza",
+      empresaId: "em-horizonte-sul",
+      valorCentavos: 1_680_000,
+      etapaId: "et-exp-renov",
+      status: "aberto" as const,
+      fechamentoPrevisto: d(18),
+      empurroes: 0,
+      origem: "Renovação",
+      donoId: "us-ana",
+      criadoEm: d(-12),
+      atualizadoEm: d(-1),
+    },
+    {
+      id: "ne-exp-alfa",
+      titulo: "Alfa · upsell de suporte premium",
+      pessoaId: "pe-ana",
+      empresaId: "em-alfa",
+      valorCentavos: 720_000,
+      etapaId: "et-exp-upsell",
+      status: "aberto" as const,
+      fechamentoPrevisto: d(11),
+      empurroes: 0,
+      origem: "Upsell",
+      donoId: "us-rafael",
+      criadoEm: d(-6),
+      atualizadoEm: h(-5),
+    },
+    {
+      id: "ne-exp-beta",
+      titulo: "Beta Tech · diagnóstico de adoção",
+      pessoaId: "pe-maria",
+      empresaId: "em-beta",
+      valorCentavos: 0,
+      etapaId: "et-exp-diagn",
+      status: "aberto" as const,
+      fechamentoPrevisto: d(25),
+      empurroes: 0,
+      origem: "Expansão de conta",
+      donoId: "us-ana",
+      criadoEm: d(-3),
+      atualizadoEm: d(-1),
+    },
+    {
+      id: "ne-bruno-ig",
+      titulo: "Bruno Tavares · plano starter",
+      pessoaId: "pe-bruno",
+      valorCentavos: 180_000,
+      etapaId: "et-novo",
+      status: "aberto" as const,
+      fechamentoPrevisto: d(20),
+      empurroes: 0,
+      origem: "Anúncio CTWA",
+      donoId: "us-rafael",
+      criadoEm: h(-1),
+      atualizadoEm: h(-1),
+    },
   ];
 
   const conversas = [
     {
       id: "co-joao",
       canal: "whatsapp" as const,
+      canalId: "nc-wa-sp",
       pessoaId: "pe-joao",
       negocioId: "ne-alfa-360",
       status: "aguardando" as const,
@@ -329,6 +581,7 @@ export function criarEstadoInicial(agoraIso: string): Estado {
     {
       id: "co-maria",
       canal: "whatsapp" as const,
+      canalId: "nc-wa-sp",
       pessoaId: "pe-maria",
       negocioId: "ne-beta-12",
       status: "em_atendimento" as const,
@@ -342,6 +595,7 @@ export function criarEstadoInicial(agoraIso: string): Estado {
     {
       id: "co-carla",
       canal: "whatsapp" as const,
+      canalId: "nc-wa-sp",
       pessoaId: "pe-carla",
       negocioId: "ne-sol-impl",
       status: "nova" as const,
@@ -355,6 +609,7 @@ export function criarEstadoInicial(agoraIso: string): Estado {
     {
       id: "co-pedro",
       canal: "email" as const,
+      canalId: "nc-mail",
       pessoaId: "pe-pedro",
       negocioId: "ne-horizonte-200",
       status: "aguardando" as const,
@@ -368,6 +623,7 @@ export function criarEstadoInicial(agoraIso: string): Estado {
     {
       id: "co-rafael-norte",
       canal: "whatsapp" as const,
+      canalId: "nc-wa-rj",
       pessoaId: "pe-rafael",
       negocioId: "ne-norte-48",
       status: "em_atendimento" as const,
@@ -376,6 +632,32 @@ export function criarEstadoInicial(agoraIso: string): Estado {
       naoLidas: 0,
       ultimaMensagemEm: d(-2),
       donoId: "us-rafael",
+    },
+    {
+      id: "co-bruno-ig",
+      canal: "instagram" as const,
+      canalId: "nc-ig",
+      pessoaId: "pe-bruno",
+      negocioId: "ne-bruno-ig",
+      status: "nova" as const,
+      janela: "fechada" as const,
+      janelaAte: h(-1),
+      naoLidas: 1,
+      ultimaMensagemEm: h(-0.4),
+      donoId: "us-rafael",
+    },
+    {
+      id: "co-web-carla",
+      canal: "webchat" as const,
+      canalId: "nc-web",
+      pessoaId: "pe-carla",
+      negocioId: "ne-sol-impl",
+      status: "em_atendimento" as const,
+      janela: "fechada" as const,
+      janelaAte: h(-1),
+      naoLidas: 0,
+      ultimaMensagemEm: h(-2.5),
+      donoId: "us-ana",
     },
   ];
 
@@ -455,6 +737,27 @@ export function criarEstadoInicial(agoraIso: string): Estado {
       autor: "cliente",
       corpo: "Assinatura liberada. Pode mandar o link do PIX da entrada.",
       em: d(-2),
+    },
+    {
+      id: "me-11",
+      conversaId: "co-bruno-ig",
+      autor: "cliente",
+      corpo: "Oi! Vi o anúncio de vocês no Instagram. Atendo em casa, o plano starter serve?",
+      em: h(-0.4),
+    },
+    {
+      id: "me-12",
+      conversaId: "co-web-carla",
+      autor: "cliente",
+      corpo: "Voltei pelo chat do site: preciso da proposta com as 3 unidades juntas.",
+      em: h(-2.6),
+    },
+    {
+      id: "me-13",
+      conversaId: "co-web-carla",
+      autor: "usuario",
+      corpo: "Carla, já estou montando a proposta consolidada das 3 unidades.",
+      em: h(-2.5),
     },
   ];
 
@@ -576,6 +879,25 @@ export function criarEstadoInicial(agoraIso: string): Estado {
       status: "aceita" as const,
       validade: d(-6),
       criadaEm: d(-20),
+    },
+    {
+      id: "pp-norte",
+      negocioId: "ne-norte-48",
+      itens: [
+        { produtoId: "pr-licenca", qtd: 48, precoCentavos: 100_000 },
+        { produtoId: "pr-onboarding", qtd: 1, precoCentavos: 450_000 },
+      ],
+      status: "enviada" as const,
+      validade: d(4),
+      criadaEm: d(-5),
+    },
+    {
+      id: "pp-exp-alfa",
+      negocioId: "ne-exp-alfa",
+      itens: [{ produtoId: "pr-suporte", qtd: 12, precoCentavos: 60_000 }],
+      status: "enviada" as const,
+      validade: d(9),
+      criadaEm: d(-4),
     },
   ];
 
@@ -723,8 +1045,38 @@ export function criarEstadoInicial(agoraIso: string): Estado {
 
   return {
     schemaVersion: SCHEMA_VERSION,
+    funis: FUNIS,
     etapas: ETAPAS,
     motivosPerda: MOTIVOS,
+    numeros: NUMEROS,
+    operacao: OPERACAO,
+    automacoes: AUTOMACOES,
+    execucoes: [
+      {
+        id: "ex-1",
+        automacaoId: "au-lead",
+        automacaoNome: "Lead novo entra qualificado",
+        em: h(-1),
+        entidade: "negocio" as const,
+        entidadeId: "ne-bruno-ig",
+        rotulo: "Bruno Tavares · plano starter",
+        status: "aplicada" as const,
+        detalhe: "Prioridade alta aplicada e nota de origem registrada.",
+        profundidade: 1,
+      },
+      {
+        id: "ex-2",
+        automacaoId: "au-proposta",
+        automacaoNome: "Proposta visualizada vira follow-up",
+        em: d(-2),
+        entidade: "negocio" as const,
+        entidadeId: "ne-sol-audio",
+        rotulo: "Clínica Sol · transcrição de áudio",
+        status: "falha" as const,
+        detalhe: "Gate de Negociação: falta proposta enviada. Execução enviada à dead-letter.",
+        profundidade: 1,
+      },
+    ],
     empresas,
     pessoas: pessoas.map((p) => ({ ...p, papeis: [...p.papeis] })),
     negocios,

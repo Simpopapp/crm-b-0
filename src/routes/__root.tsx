@@ -12,6 +12,8 @@ import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import { AppShell } from "../components/crm/app-shell";
+import { Toaster } from "../components/ui/sonner";
 
 function NotFoundComponent() {
   return (
@@ -78,10 +80,17 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Application" },
-      { name: "description", content: "Application starter" },
-      { property: "og:title", content: "Application" },
-      { property: "og:description", content: "Application starter" },
+      { title: "Receita CRM · operação comercial em um só lugar" },
+      {
+        name: "description",
+        content:
+          "CRM com inbox, pipeline, ficha 360° e propostas: conversa e funil na mesma tela, com higiene de dados brasileira.",
+      },
+      { property: "og:title", content: "Receita CRM" },
+      {
+        property: "og:description",
+        content: "Conversa, funil e fechamento no mesmo sistema operacional de receita.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -101,7 +110,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 
 function RootShell({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="pt-BR" className="dark">
       <head>
         <HeadContent />
       </head>
@@ -119,7 +128,10 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-      <Outlet />
+      <AppShell>
+        <Outlet />
+      </AppShell>
+      <Toaster position="bottom-right" />
     </QueryClientProvider>
   );
 }

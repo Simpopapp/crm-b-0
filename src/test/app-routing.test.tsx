@@ -14,4 +14,24 @@ describe("App routing", () => {
 
     expect(matches.at(-1)?.routeId).not.toBe(rootRouteId);
   });
+
+  it("registra todas as rotas do menu do CRM", () => {
+    const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
+    const rotas = [
+      "/",
+      "/conversas",
+      "/pipeline",
+      "/contatos",
+      "/filas",
+      "/agenda",
+      "/propostas",
+      "/relatorios",
+      "/configuracoes",
+    ];
+
+    for (const rota of rotas) {
+      const matches = router.matchRoutes(rota);
+      expect(matches.at(-1)?.routeId, rota).not.toBe(rootRouteId);
+    }
+  });
 });
